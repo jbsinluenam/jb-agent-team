@@ -628,15 +628,20 @@ def _apply_recurring(client: SheetsClient) -> str:
         if new_balance is None:
             return f"ลงรายการประจำไม่สำเร็จ — ไม่พบบัญชี {account}"
 
-        client.append_transaction(
-            tx_date=tx_date,
-            tx_type=tx_type,
-            category=str(item.get("Category", "")).strip() or ("Income" if tx_type == "income" else "อื่นๆ"),
-            description=str(item.get("Description", "")).strip(),
-            amount=amount,
-            note="recurring",
-            payment=account,
-        )
+        try:
+            client.append_transaction(
+                tx_date=tx_date,
+                tx_type=tx_type,
+                category=str(item.get("Category", "")).strip() or ("Income" if tx_type == "income" else "อื่นๆ"),
+                description=str(item.get("Description", "")).strip(),
+                amount=amount,
+                note="recurring",
+                payment=account,
+            )
+        except Exception as e:
+            rollback_line = _rollback_balance(client, account, delta)
+            return f"ลงรายการประจำไม่สำเร็จ — เพิ่ม transaction ไม่สำเร็จ: {e}\n{rollback_line}"
+
         client.mark_recurring_item_run(int(item.get("_row")), month)
         applied.append(
             f"- {item.get('Description')} {_format_money(amount)} บาท · {account} "
@@ -790,12 +795,17 @@ def _reverse_transaction_balance(txn: dict, client: SheetsClient) -> str:
         to_delta = _delta_for_account(to_account, amount, "income", client)
         try:
             from_balance = client.update_account_balance(from_account, -from_delta)
+            if from_balance is None:
+                raise RuntimeError(f"ไม่พบบัญชี {from_account}")
             to_balance = client.update_account_balance(to_account, -to_delta)
+            if to_balance is None:
+                raise RuntimeError(f"ไม่พบบัญชี {to_account}")
         except Exception:
-            try:
-                client.update_account_balance(from_account, from_delta)
-            except Exception:
-                pass
+            if from_balance is not None:
+                try:
+                    client.update_account_balance(from_account, from_delta)
+                except Exception:
+                    pass
             raise
         return (
             f"\n↩️ ย้อนโอน {to_account} -> {from_account} {_format_money(amount)} บาท"
@@ -819,6 +829,53 @@ def _reverse_transaction_balance(txn: dict, client: SheetsClient) -> str:
     )
 
 
+def _restore_transaction_balance(txn: dict, client: SheetsClient) -> None:
+    transfer_accounts = _transfer_accounts_for_transaction(txn, client)
+    if transfer_accounts is not None:
+        from_account, to_account = transfer_accounts
+        amount = float(txn.get("Amount") or 0)
+        from_delta = _delta_for_account(from_account, amount, "expense", client)
+        to_delta = _delta_for_account(to_account, amount, "income", client)
+        client.update_account_balance(from_account, from_delta)
+        client.update_account_balance(to_account, to_delta)
+        return
+
+    account_delta = _account_delta_for_transaction(txn, client)
+    if account_delta is None:
+        return
+    account, reverse_delta = account_delta
+    client.update_account_balance(account, -reverse_delta)
+
+
+def _rollback_balance(client: SheetsClient, account: str, applied_delta: float) -> str:
+    try:
+        client.update_account_balance(account, -applied_delta)
+        return "rollback ยอดบัญชีแล้ว"
+    except Exception as rollback_error:
+        return f"rollback ยอดบัญชีไม่สำเร็จ — {rollback_error}"
+
+
+def _rollback_transfer_balance(
+    client: SheetsClient,
+    from_account: str,
+    from_delta: float,
+    to_account: str,
+    to_delta: float,
+) -> str:
+    errors = []
+    try:
+        client.update_account_balance(from_account, -from_delta)
+    except Exception as e:
+        errors.append(f"{from_account}: {e}")
+    try:
+        client.update_account_balance(to_account, -to_delta)
+    except Exception as e:
+        errors.append(f"{to_account}: {e}")
+    if errors:
+        return f"rollback ยอดบัญชีไม่สำเร็จ — {'; '.join(errors)}"
+    return "rollback ยอดบัญชีแล้ว"
+
+
 def _delete_recent(index: int, client: SheetsClient) -> str:
     recent = _get_recent_transactions(client, limit=5)
     if not recent:
@@ -839,9 +896,22 @@ def _delete_recent(index: int, client: SheetsClient) -> str:
     try:
         client.delete_transaction_row(int(row_number))
     except AttributeError:
-        return "อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — SheetsClient ไม่มี delete_transaction_row"
+        try:
+            _restore_transaction_balance(txn, client)
+            rollback_line = "rollback ยอดบัญชีแล้ว"
+        except Exception as rollback_error:
+            rollback_line = f"rollback ยอดบัญชีไม่สำเร็จ — {rollback_error}"
+        return (
+            "อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — SheetsClient ไม่มี delete_transaction_row"
+            f"\n{rollback_line}"
+        )
     except Exception as e:
-        return f"อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — {e}"
+        try:
+            _restore_transaction_balance(txn, client)
+            rollback_line = "rollback ยอดบัญชีแล้ว"
+        except Exception as rollback_error:
+            rollback_line = f"rollback ยอดบัญชีไม่สำเร็จ — {rollback_error}"
+        return f"อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — {e}\n{rollback_line}"
 
     description = txn.get("Description", "")
     amount = float(txn.get("Amount") or 0)
@@ -874,7 +944,12 @@ def _undo_last(client: SheetsClient) -> str:
     try:
         client.delete_last_transaction()
     except Exception as e:
-        return f"อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — {e}"
+        try:
+            _restore_transaction_balance(txn, client)
+            rollback_line = "rollback ยอดบัญชีแล้ว"
+        except Exception as rollback_error:
+            rollback_line = f"rollback ยอดบัญชีไม่สำเร็จ — {rollback_error}"
+        return f"อัพเดทยอดบัญชีแล้ว แต่ลบ row ไม่สำเร็จ — {e}\n{rollback_line}"
 
     description = txn.get("Description", "")
     amount = float(txn.get("Amount") or 0)
@@ -886,28 +961,33 @@ def _record_expense(result: dict, client: SheetsClient) -> str:
     category = result["category"] or "อื่นๆ"
     tx_date = result.get("date") or date.today()
     account = result["account"]
-    client.append_transaction(
-        tx_date=tx_date,
-        tx_type="expense",
-        category=category,
-        description=result["description"],
-        amount=result["amount"],
-        note="",
-        payment=account,
-    )
-
     delta = _delta_for_account(account, result["amount"], "expense", client)
     direction = "หักจาก" if delta < 0 else "บวกเข้า"
     icon = "📤" if delta < 0 else "📥"
     account_line = f"\n{icon} {direction} {account} {_format_money(abs(delta))} บาท"
+
     try:
         new_balance = client.update_account_balance(account, delta)
         if new_balance is not None:
             account_line += f" (คงเหลือ {_format_money(new_balance)} บาท)"
         else:
-            account_line += f"\n⚠️ ไม่พบบัญชี {account} — ยอดไม่ถูกอัพเดท"
+            return f"บันทึกไม่สำเร็จ — ไม่พบบัญชี {account}"
     except Exception as e:
-        account_line += f"\n⚠️ อัพเดทยอดไม่สำเร็จ — {e}"
+        return f"บันทึกไม่สำเร็จ — อัพเดทยอดไม่สำเร็จ: {e}"
+
+    try:
+        client.append_transaction(
+            tx_date=tx_date,
+            tx_type="expense",
+            category=category,
+            description=result["description"],
+            amount=result["amount"],
+            note="",
+            payment=account,
+        )
+    except Exception as e:
+        rollback_line = _rollback_balance(client, account, delta)
+        return f"บันทึกไม่สำเร็จ — เพิ่ม transaction ไม่สำเร็จ: {e}\n{rollback_line}"
 
     budget_line = ""
     try:
@@ -935,23 +1015,31 @@ def _record_expense(result: dict, client: SheetsClient) -> str:
 def _record_income(result: dict, client: SheetsClient) -> str:
     tx_date = result.get("date") or date.today()
     account = result["account"]
-    client.append_transaction(
-        tx_date=tx_date,
-        tx_type="income",
-        category="Income",
-        description=result["description"],
-        amount=result["amount"],
-        note="",
-        payment=account,
-    )
     balance_line = ""
+    delta = _delta_for_account(account, result["amount"], "income", client)
     try:
-        delta = _delta_for_account(account, result["amount"], "income", client)
         new_balance = client.update_account_balance(account, delta)
         if new_balance is not None:
             balance_line = f" (คงเหลือ {_format_money(new_balance)} บาท)"
+        else:
+            return f"บันทึกไม่สำเร็จ — ไม่พบบัญชี {account}"
     except Exception as e:
-        print(f"[april] warning: {e}")
+        return f"บันทึกไม่สำเร็จ — อัพเดทยอดไม่สำเร็จ: {e}"
+
+    try:
+        client.append_transaction(
+            tx_date=tx_date,
+            tx_type="income",
+            category="Income",
+            description=result["description"],
+            amount=result["amount"],
+            note="",
+            payment=account,
+        )
+    except Exception as e:
+        rollback_line = _rollback_balance(client, account, delta)
+        return f"บันทึกไม่สำเร็จ — เพิ่ม transaction ไม่สำเร็จ: {e}\n{rollback_line}"
+
     direction = "หักออกจาก" if _is_credit_account(account, client) else "บวกเข้า"
     return (
         f"✅ บันทึกแล้ว: {tx_date.isoformat()} · {result['description']} {_format_money(result['amount'])} บาท (Income)\n"
@@ -988,15 +1076,25 @@ def _record_transfer(result: dict, client: SheetsClient) -> str:
                 pass
         return f"โอนไม่สำเร็จ — {e}"
 
-    client.append_transaction(
-        tx_date=tx_date,
-        tx_type="transfer",
-        category="Transfer",
-        description=f"{from_account} to {to_account}",
-        amount=amount,
-        note="",
-        payment=f"{from_account}{TRANSFER_PAYMENT_SEPARATOR}{to_account}",
-    )
+    try:
+        client.append_transaction(
+            tx_date=tx_date,
+            tx_type="transfer",
+            category="Transfer",
+            description=f"{from_account} to {to_account}",
+            amount=amount,
+            note="",
+            payment=f"{from_account}{TRANSFER_PAYMENT_SEPARATOR}{to_account}",
+        )
+    except Exception as e:
+        rollback_line = _rollback_transfer_balance(
+            client,
+            from_account,
+            from_delta,
+            to_account,
+            to_delta,
+        )
+        return f"โอนไม่สำเร็จ — เพิ่ม transaction ไม่สำเร็จ: {e}\n{rollback_line}"
 
     return (
         f"✅ โอนแล้ว: {tx_date.isoformat()} · {_format_money(amount)} บาท\n"

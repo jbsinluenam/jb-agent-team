@@ -24,9 +24,10 @@ DEFAULT_ACCOUNTS = [
     {"Account": "Binance", "Type": "savings", "Balance": "0", "Group": "Investment"},
     {"Account": "Binance TH", "Type": "savings", "Balance": "0", "Group": "Investment"},
 ]
+DEFAULT_NEW_BALANCE = object()
 
 
-def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_balance=None):
+def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_balance=DEFAULT_NEW_BALANCE):
     client = MagicMock()
     client.get_transactions.return_value = transactions or []
     client.get_accounts.return_value = accounts if accounts is not None else DEFAULT_ACCOUNTS
@@ -36,7 +37,7 @@ def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_
     client.get_last_transaction.return_value = None
     client.get_recent_transactions.return_value = []
     client.get_recurring_items.return_value = []
-    client.update_account_balance.return_value = new_balance
+    client.update_account_balance.return_value = 0 if new_balance is DEFAULT_NEW_BALANCE else new_balance
     return client
 
 
@@ -259,6 +260,33 @@ def test_income_to_credit_account_reduces_outstanding():
     client.update_account_balance.assert_called_once_with("CardX Installments", -500.0)
 
 
+def test_expense_does_not_append_when_balance_account_missing():
+    client = make_client(new_balance=None)
+    result = handle("กาแฟ 65 เป๋าตัง", client)
+    assert "ไม่พบบัญชี" in result
+    client.append_transaction.assert_not_called()
+
+
+def test_expense_rolls_back_balance_when_append_fails():
+    client = make_client()
+    client.update_account_balance.side_effect = [49935.0, 50000.0]
+    client.append_transaction.side_effect = RuntimeError("append boom")
+    result = handle("กาแฟ 65", client)
+    assert "บันทึกไม่สำเร็จ" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", -65.0)
+    assert client.update_account_balance.call_args_list[1].args == ("SCB Savings", 65.0)
+
+
+def test_income_rolls_back_balance_when_append_fails():
+    client = make_client()
+    client.update_account_balance.side_effect = [154000.0, 104000.0]
+    client.append_transaction.side_effect = RuntimeError("append boom")
+    result = handle("เงินเดือน 50000", client)
+    assert "บันทึกไม่สำเร็จ" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 50000.0)
+    assert client.update_account_balance.call_args_list[1].args == ("SCB Savings", -50000.0)
+
+
 def test_undo_last_expense_deletes_row_and_reverses_balance():
     client = make_client(new_balance=50000.0)
     client.get_last_transaction.return_value = {
@@ -340,6 +368,23 @@ def test_undo_does_not_delete_when_balance_update_fails():
     result = handle("undo", client)
     assert "ยังไม่ลบรายการ" in result
     client.delete_last_transaction.assert_not_called()
+
+
+def test_undo_rolls_back_reverse_when_delete_fails():
+    client = make_client()
+    client.get_last_transaction.return_value = {
+        "Type": "expense",
+        "Category": "Food",
+        "Description": "กาแฟ",
+        "Amount": 65,
+        "Payment": "",
+    }
+    client.update_account_balance.side_effect = [50000.0, 49935.0]
+    client.delete_last_transaction.side_effect = RuntimeError("delete boom")
+    result = handle("undo", client)
+    assert "rollback ยอดบัญชีแล้ว" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 65.0)
+    assert client.update_account_balance.call_args_list[1].args == ("SCB Savings", -65.0)
 
 
 def test_recent_transactions_lists_numbered_items():
@@ -428,6 +473,19 @@ def test_transfer_to_credit_account_reduces_outstanding():
     assert client.update_account_balance.call_args_list[1].args == ("CardX Installments", -100.0)
 
 
+def test_transfer_rolls_back_both_balances_when_append_fails():
+    client = make_client()
+    client.update_account_balance.side_effect = [49000.0, 1098.0, 50000.0, 98.0]
+    client.append_transaction.side_effect = RuntimeError("append boom")
+    result = handle("transfer 1000 from SCB Savings to Dime Save", client)
+    assert "โอนไม่สำเร็จ" in result
+    assert "rollback ยอดบัญชีแล้ว" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", -1000.0)
+    assert client.update_account_balance.call_args_list[1].args == ("Dime Save", 1000.0)
+    assert client.update_account_balance.call_args_list[2].args == ("SCB Savings", 1000.0)
+    assert client.update_account_balance.call_args_list[3].args == ("Dime Save", -1000.0)
+
+
 def test_undo_transfer_reverses_both_accounts():
     client = make_client()
     client.get_last_transaction.return_value = {
@@ -443,6 +501,24 @@ def test_undo_transfer_reverses_both_accounts():
     assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 1000.0)
     assert client.update_account_balance.call_args_list[1].args == ("Dime Save", -1000.0)
     client.delete_last_transaction.assert_called_once()
+
+
+def test_undo_transfer_rolls_back_source_when_destination_reverse_fails():
+    client = make_client()
+    client.get_last_transaction.return_value = {
+        "Type": "transfer",
+        "Category": "Transfer",
+        "Description": "SCB Savings to Dime Save",
+        "Amount": 1000,
+        "Payment": "SCB Savings -> Dime Save",
+    }
+    client.update_account_balance.side_effect = [50000.0, None, 49000.0]
+    result = handle("undo", client)
+    assert "ยังไม่ลบรายการ" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 1000.0)
+    assert client.update_account_balance.call_args_list[1].args == ("Dime Save", -1000.0)
+    assert client.update_account_balance.call_args_list[2].args == ("SCB Savings", -1000.0)
+    client.delete_last_transaction.assert_not_called()
 
 
 def test_delete_recent_rejects_out_of_range_number():
@@ -479,6 +555,26 @@ def test_delete_recent_does_not_delete_when_balance_update_fails():
     result = handle("delete 1", client)
     assert "ยังไม่ลบรายการ" in result
     client.delete_transaction_row.assert_not_called()
+
+
+def test_delete_recent_rolls_back_reverse_when_delete_row_fails():
+    client = make_client()
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "",
+        },
+    ]
+    client.update_account_balance.side_effect = [50000.0, 49935.0]
+    client.delete_transaction_row.side_effect = RuntimeError("delete boom")
+    result = handle("delete 1", client)
+    assert "rollback ยอดบัญชีแล้ว" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 65.0)
+    assert client.update_account_balance.call_args_list[1].args == ("SCB Savings", -65.0)
 
 
 def test_summary_keyword():
@@ -651,18 +747,35 @@ def test_apply_recurring_posts_due_items_once_per_month():
     client.mark_recurring_item_run.assert_called_once_with(2, month)
 
 
+def test_apply_recurring_rolls_back_balance_when_append_fails():
+    client = make_client()
+    client.get_recurring_items.return_value = [
+        {
+            "_row": 2,
+            "Day": 5,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "Netflix",
+            "Amount": 420,
+            "Account": "CardX Installments",
+            "LastRunMonth": "",
+        },
+    ]
+    client.update_account_balance.side_effect = [89146.0, 88726.0]
+    client.append_transaction.side_effect = RuntimeError("append boom")
+    result = handle("run recurring", client)
+    assert "ลงรายการประจำไม่สำเร็จ" in result
+    assert client.update_account_balance.call_args_list[0].args == ("CardX Installments", 420.0)
+    assert client.update_account_balance.call_args_list[1].args == ("CardX Installments", -420.0)
+    client.mark_recurring_item_run.assert_not_called()
+
+
 def test_expense_deducts_paotung():
     client = make_client(new_balance=381.0)
     result = handle("ข้าว 91 เป๋าตัง", client)
     assert "Paotung" in result
     assert "381" in result
     client.update_account_balance.assert_called_once_with("Paotung", -91.0)
-
-
-def test_expense_warns_when_account_not_found():
-    client = make_client(new_balance=None)
-    result = handle("กาแฟ 65 เป๋าตัง", client)
-    assert "ไม่พบบัญชี" in result
 
 
 def test_unrecognized_returns_help():
