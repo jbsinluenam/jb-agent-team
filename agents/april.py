@@ -1,12 +1,45 @@
 import os
 import re
 import calendar
+from dataclasses import dataclass, field
 from datetime import date
 from core.parser import parse
 from core.sheets import SheetsClient
 from core.categories import PAYMENT_TO_ACCOUNT
 
 _client = None
+
+
+@dataclass
+class AprilContext:
+    client: SheetsClient
+    _accounts: list[dict] | None = None
+    _expense_categories: dict[str, list[str]] | None = None
+    _budgets: list[dict] | None = None
+    _spent_by_month: dict[str, dict[str, float]] = field(default_factory=dict)
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def get_accounts(self) -> list[dict]:
+        if self._accounts is None:
+            self._accounts = self.client.get_accounts()
+        return self._accounts
+
+    def get_expense_categories(self) -> dict[str, list[str]]:
+        if self._expense_categories is None:
+            self._expense_categories = self.client.get_expense_categories()
+        return self._expense_categories
+
+    def get_budgets(self) -> list[dict]:
+        if self._budgets is None:
+            self._budgets = self.client.get_budgets()
+        return self._budgets
+
+    def get_spent_by_category(self, month: str) -> dict[str, float]:
+        if month not in self._spent_by_month:
+            self._spent_by_month[month] = self.client.get_spent_by_category(month)
+        return self._spent_by_month[month]
 
 
 def _get_client() -> SheetsClient:
@@ -24,55 +57,56 @@ def _reset_client() -> None:
 def handle(text: str, client: SheetsClient | None = None) -> str:
     if client is None:
         client = _get_client()
+    ctx = AprilContext(client)
 
     lower = text.lower().strip()
 
     if lower in ("manual", "help", "commands", "วิธีใช้", "คำสั่ง", "ช่วยเหลือ"):
         return _manual()
     if lower in ("undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด"):
-        return _undo_last(client)
+        return _undo_last(ctx)
     if lower in ("recent", "history", "ล่าสุด", "รายการล่าสุด"):
-        return _recent_transactions(client)
+        return _recent_transactions(ctx)
     delete_number = _parse_delete_number(lower)
     if delete_number is not None:
-        return _delete_recent(delete_number, client)
+        return _delete_recent(delete_number, ctx)
     if lower in ("categories", "category", "หมวด", "หมวดหมู่"):
-        return _list_categories(client)
+        return _list_categories(ctx)
     if _is_add_category_command(lower):
-        return _add_category(text, client)
+        return _add_category(text, ctx)
     if lower in ("budget", "budgets", "งบ", "งบประมาณ"):
-        return _budget_status(client)
+        return _budget_status(ctx)
     if _is_set_budget_command(lower):
-        return _set_budget(text, client)
+        return _set_budget(text, ctx)
     if lower in ("recurring", "monthly", "รายการประจำ", "รายเดือน"):
-        return _list_recurring(client)
+        return _list_recurring(ctx)
     if lower in ("run recurring", "apply recurring", "ลงรายการประจำ", "บันทึกรายการประจำ"):
-        return _apply_recurring(client)
-    recurring = _parse_add_recurring(text, client)
+        return _apply_recurring(ctx)
+    recurring = _parse_add_recurring(text, ctx)
     if recurring is not None:
-        return _add_recurring(recurring, client)
-    transfer = _parse_transfer(text, client)
+        return _add_recurring(recurring, ctx)
+    transfer = _parse_transfer(text, ctx)
     if transfer is not None:
-        return _record_transfer(transfer, client)
+        return _record_transfer(transfer, ctx)
     if lower in ("summary", "สรุป"):
-        return _summary(client)
+        return _summary(ctx)
     if lower in ("balance", "บัญชี"):
-        return _balance(client)
+        return _balance(ctx)
 
-    result = parse(text, _get_expense_categories(client))
+    result = parse(text, _get_expense_categories(ctx))
     if result is None:
         return "ไม่เจอจำนวนเงิน ลองใหม่นะ เช่น กาแฟ 65"
 
-    result["account"] = _resolve_account_for_result(result, text, client)
+    result["account"] = _resolve_account_for_result(result, text, ctx)
     result["description"] = _strip_account_from_description(
         result["description"],
         result["account"],
-        client,
+        ctx,
     )
 
     if result["type"] == "income":
-        return _record_income(result, client)
-    return _record_expense(result, client)
+        return _record_income(result, ctx)
+    return _record_expense(result, ctx)
 
 
 def _summary(client: SheetsClient) -> str:

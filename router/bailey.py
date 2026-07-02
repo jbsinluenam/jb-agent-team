@@ -3,16 +3,34 @@ import router.layer3 as layer3
 
 _AGENT_PREFIXES = ["april", "lexie", "george", "arizona"]
 
-_APRIL_KEYWORDS = [
+_APRIL_EXACT_KEYWORDS = {
     "manual", "help", "commands", "วิธีใช้", "คำสั่ง", "ช่วยเหลือ",
     "summary", "สรุป", "balance", "บัญชี",
-    "budget", "budgets", "งบ", "งบประมาณ", "ตั้งงบ",
-    "recurring", "monthly", "รายการประจำ", "รายเดือน", "ตั้งรายเดือน", "ตั้งประจำ", "run recurring", "ลงรายการประจำ",
+    "budget", "budgets", "งบ", "งบประมาณ",
+    "recurring", "monthly", "รายการประจำ", "รายเดือน", "run recurring", "apply recurring",
+    "ลงรายการประจำ", "บันทึกรายการประจำ",
     "undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด",
     "recent", "history", "ล่าสุด", "รายการล่าสุด",
     "categories", "category", "หมวด", "หมวดหมู่",
-    "add category", "เพิ่ม category", "เพิ่มหมวด", "เพิ่มหมวดหมู่",
-]
+}
+_APRIL_PREFIXES = (
+    "add category ",
+    "เพิ่ม category ",
+    "เพิ่มหมวด ",
+    "เพิ่มหมวดหมู่ ",
+    "set budget ",
+    "budget ",
+    "ตั้งงบ ",
+    "ตั้ง budget ",
+    "monthly ",
+    "recurring ",
+    "ตั้งรายเดือน ",
+    "ตั้งประจำ ",
+    "transfer ",
+    "โอน ",
+    "delete ",
+    "ลบ ",
+)
 _GEORGE_KEYWORDS = ["เที่ยว", "ทริป", "จอง", "บิน", "นัด", "ตั๋ว", "โรงแรม", "passport", "วีซ่า", "checklist"]
 _ARIZONA_KEYWORDS = [
     # negative
@@ -37,9 +55,9 @@ def strip_prefix(text: str) -> tuple[str | None, str]:
 def route(text: str) -> str:
     lower = text.lower().strip()
 
-    if any(w in lower for w in _APRIL_KEYWORDS):
+    if lower in _APRIL_EXACT_KEYWORDS:
         return "april"
-    if lower.startswith("delete ") or lower.startswith("ลบ "):
+    if lower.startswith(_APRIL_PREFIXES):
         return "april"
     if parse(text) is not None:
         return "april"

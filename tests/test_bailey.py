@@ -109,6 +109,14 @@ def test_route_april_run_recurring_thai_keyword():
     assert route("ลงรายการประจำ") == "april"
 
 
+def test_route_does_not_match_april_keywords_inside_general_text():
+    assert route("help me จองโรงแรม") == "george"
+
+
+def test_route_does_not_match_budget_inside_general_text():
+    assert route("my budget for Bali จองโรงแรม") == "george"
+
+
 def test_route_arizona_stressed():
     assert route("เครียดมากวันนี้") == "arizona"
 
