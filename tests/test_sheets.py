@@ -99,3 +99,84 @@ def test_add_expense_category_appends_new_category_with_case_insensitive_dedupe(
     client.add_expense_category("Investment", ["investment", "หุ้น", "Investment"])
 
     worksheet.append_row.assert_called_once_with(["Investment", "Investment, หุ้น"])
+
+
+def test_set_budget_creates_header_and_appends_new_category():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = [[]]
+    worksheet.get_all_records.return_value = []
+    client._budget = worksheet
+
+    client.set_budget("Food", 10000)
+
+    worksheet.update.assert_called_once_with([["Category", "Monthly Limit"]], "A1")
+    worksheet.append_row.assert_called_once_with(["Food", 10000])
+
+
+def test_set_budget_updates_existing_category_case_insensitively():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = [["Category", "Monthly Limit"]]
+    worksheet.get_all_records.return_value = [
+        {"Category": "Food", "Monthly Limit": 8000},
+    ]
+    client._budget = worksheet
+
+    client.set_budget("food", 10000)
+
+    worksheet.update_cell.assert_any_call(2, 1, "Food")
+    worksheet.update_cell.assert_any_call(2, 2, 10000)
+    worksheet.append_row.assert_not_called()
+
+
+def test_get_recurring_items_returns_active_items_with_rows():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_records.return_value = [
+        {"Active": "TRUE", "Description": "Netflix"},
+        {"Active": "FALSE", "Description": "Old"},
+    ]
+    client._recurring = worksheet
+
+    assert client.get_recurring_items() == [
+        {"Active": "TRUE", "Description": "Netflix", "_row": 2},
+    ]
+
+
+def test_add_recurring_item_creates_tab_when_missing():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = []
+    spreadsheet = MagicMock()
+    spreadsheet.add_worksheet.return_value = worksheet
+    client._spreadsheet = spreadsheet
+    client._recurring = None
+
+    client.add_recurring_item(5, "expense", "Food", "Netflix", 420, "CardX Installments")
+
+    spreadsheet.add_worksheet.assert_called_once_with(title="Recurring", rows=100, cols=8)
+    worksheet.update.assert_called_once_with(
+        [["Active", "Day", "Type", "Category", "Description", "Amount", "Account", "LastRunMonth"]],
+        "A1",
+    )
+    worksheet.append_row.assert_called_once_with([
+        "TRUE",
+        5,
+        "expense",
+        "Food",
+        "Netflix",
+        420,
+        "CardX Installments",
+        "",
+    ])
+
+
+def test_mark_recurring_item_run_updates_last_run_month():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    client._recurring = worksheet
+
+    client.mark_recurring_item_run(4, "2026-07")
+
+    worksheet.update_cell.assert_called_once_with(4, 8, "2026-07")

@@ -35,6 +35,7 @@ def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_
     client.get_expense_categories.return_value = {}
     client.get_last_transaction.return_value = None
     client.get_recent_transactions.return_value = []
+    client.get_recurring_items.return_value = []
     client.update_account_balance.return_value = new_balance
     return client
 
@@ -537,6 +538,112 @@ def test_manual_keyword_lists_core_commands():
     assert "summary / สรุป" in result
     assert "delete 1 / ลบ 1" in result
     client.append_transaction.assert_not_called()
+
+
+def test_set_budget_records_monthly_limit():
+    client = make_client()
+    result = handle("set budget Food 10000", client)
+    assert "ตั้ง budget แล้ว" in result
+    client.set_budget.assert_called_once_with("Food", 10000.0)
+
+
+def test_budget_status_lists_spent_against_limits():
+    client = make_client(
+        budgets=[
+            {"Category": "Food", "Monthly Limit": 10000},
+            {"Category": "Transportation", "Monthly Limit": 3000},
+        ],
+        spent={"Food": 2500},
+    )
+    result = handle("budget", client)
+    assert "Budget" in result
+    assert "Food: 2,500/10,000" in result
+    assert "Transportation: 0/3,000" in result
+
+
+def test_add_recurring_expense_records_item():
+    client = make_client()
+    result = handle("monthly expense 5 Food Netflix 420 cardx", client)
+    assert "เพิ่มรายการประจำแล้ว" in result
+    client.add_recurring_item.assert_called_once_with(
+        5,
+        "expense",
+        "Food",
+        "Netflix",
+        420.0,
+        "CardX Installments",
+    )
+
+
+def test_add_recurring_income_records_item():
+    client = make_client()
+    result = handle("monthly income 30 Income เงินเดือน 50000 scb", client)
+    assert "เพิ่มรายการประจำแล้ว" in result
+    client.add_recurring_item.assert_called_once_with(
+        30,
+        "income",
+        "Income",
+        "เงินเดือน",
+        50000.0,
+        "SCB Savings",
+    )
+
+
+def test_list_recurring_items():
+    client = make_client()
+    client.get_recurring_items.return_value = [
+        {
+            "Day": 5,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "Netflix",
+            "Amount": 420,
+            "Account": "CardX Installments",
+            "LastRunMonth": "",
+        }
+    ]
+    result = handle("recurring", client)
+    assert "รายการประจำรายเดือน" in result
+    assert "Netflix 420 บาท" in result
+    assert "CardX Installments" in result
+
+
+def test_apply_recurring_posts_due_items_once_per_month():
+    client = make_client()
+    month = date.today().strftime("%Y-%m")
+    client.get_recurring_items.return_value = [
+        {
+            "_row": 2,
+            "Day": 5,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "Netflix",
+            "Amount": 420,
+            "Account": "CardX Installments",
+            "LastRunMonth": "",
+        },
+        {
+            "_row": 3,
+            "Day": 30,
+            "Type": "income",
+            "Category": "Income",
+            "Description": "เงินเดือน",
+            "Amount": 50000,
+            "Account": "SCB Savings",
+            "LastRunMonth": month,
+        },
+    ]
+    client.update_account_balance.return_value = 89146.0
+    result = handle("run recurring", client)
+    assert "ลงรายการประจำแล้ว" in result
+    client.update_account_balance.assert_called_once_with("CardX Installments", 420.0)
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["tx_type"] == "expense"
+    assert kwargs["category"] == "Food"
+    assert kwargs["description"] == "Netflix"
+    assert kwargs["note"] == "recurring"
+    assert kwargs["payment"] == "CardX Installments"
+    client.mark_recurring_item_run.assert_called_once_with(2, month)
 
 
 def test_expense_deducts_paotung():

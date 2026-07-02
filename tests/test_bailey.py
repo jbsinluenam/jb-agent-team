@@ -93,6 +93,22 @@ def test_route_april_transfer_thai():
     assert route("โอน 100 จาก SCB Savings ไป cardx") == "april"
 
 
+def test_route_april_budget_keyword():
+    assert route("set budget Food 10000") == "april"
+
+
+def test_route_april_budget_thai_keyword():
+    assert route("ตั้งงบ Food 10000") == "april"
+
+
+def test_route_april_recurring_keyword():
+    assert route("monthly expense 5 Food Netflix 420 cardx") == "april"
+
+
+def test_route_april_run_recurring_thai_keyword():
+    assert route("ลงรายการประจำ") == "april"
+
+
 def test_route_arizona_stressed():
     assert route("เครียดมากวันนี้") == "arizona"
 

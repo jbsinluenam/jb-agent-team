@@ -1,5 +1,6 @@
 import os
 import re
+import calendar
 from datetime import date
 from core.parser import parse
 from core.sheets import SheetsClient
@@ -39,6 +40,17 @@ def handle(text: str, client: SheetsClient | None = None) -> str:
         return _list_categories(client)
     if _is_add_category_command(lower):
         return _add_category(text, client)
+    if lower in ("budget", "budgets", "งบ", "งบประมาณ"):
+        return _budget_status(client)
+    if _is_set_budget_command(lower):
+        return _set_budget(text, client)
+    if lower in ("recurring", "monthly", "รายการประจำ", "รายเดือน"):
+        return _list_recurring(client)
+    if lower in ("run recurring", "apply recurring", "ลงรายการประจำ", "บันทึกรายการประจำ"):
+        return _apply_recurring(client)
+    recurring = _parse_add_recurring(text, client)
+    if recurring is not None:
+        return _add_recurring(recurring, client)
     transfer = _parse_transfer(text, client)
     if transfer is not None:
         return _record_transfer(transfer, client)
@@ -140,6 +152,8 @@ def _manual() -> str:
         "- balance / บัญชี",
         "- recent / history / ล่าสุด",
         "- categories / หมวด",
+        "- budget / งบ",
+        "- recurring / รายการประจำ",
         "",
         "จัดการรายการ:",
         "- undo / ลบล่าสุด",
@@ -147,6 +161,15 @@ def _manual() -> str:
         "",
         "เพิ่มหมวดรายจ่าย:",
         "- add category Subscription: openai, netflix",
+        "",
+        "Budget:",
+        "- set budget Food 10000",
+        "- ตั้งงบ Food 10000",
+        "",
+        "รายการประจำรายเดือน:",
+        "- monthly expense 5 Food Netflix 420 cardx",
+        "- monthly income 30 Income เงินเดือน 50000 scb",
+        "- run recurring / ลงรายการประจำ",
         "",
         "บัญชีใช้ได้ทั้งชื่อเต็มและ alias เช่น ktc, ttb, cardx, cash, paotung, dime save, globlex, krungsri, binance th",
     ])
@@ -353,6 +376,241 @@ def _parse_transfer(text: str, client: SheetsClient) -> dict | None:
         "amount": parsed["amount"],
         "date": parsed.get("date") or date.today(),
     }
+
+
+def _amount_matches(text: str) -> list[re.Match]:
+    return list(re.finditer(r"(?<!\w)\d+(?:,\d{3})*(?:\.\d{1,2})?(?!\w)", text))
+
+
+def _last_amount(text: str) -> tuple[float, re.Match] | None:
+    matches = _amount_matches(text)
+    if not matches:
+        return None
+    match = matches[-1]
+    return float(match.group(0).replace(",", "")), match
+
+
+def _is_set_budget_command(lower: str) -> bool:
+    return lower.startswith((
+        "set budget ",
+        "budget ",
+        "ตั้งงบ ",
+        "ตั้ง budget ",
+    )) and lower not in ("budget", "budgets")
+
+
+def _parse_set_budget(text: str) -> tuple[str, float] | None:
+    cleaned = re.sub(
+        r"^(set budget|budget|ตั้ง budget|ตั้งงบ)\s+",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    amount = _last_amount(cleaned)
+    if amount is None:
+        return None
+
+    monthly_limit, match = amount
+    category = (cleaned[:match.start()] + cleaned[match.end():]).strip(" :,-")
+    if not category:
+        return None
+    return category, monthly_limit
+
+
+def _set_budget(text: str, client: SheetsClient) -> str:
+    parsed = _parse_set_budget(text)
+    if parsed is None:
+        return "ใช้แบบนี้: set budget Food 10000"
+
+    category, monthly_limit = parsed
+    try:
+        client.set_budget(category, monthly_limit)
+    except AttributeError:
+        return "ตั้ง budget ไม่สำเร็จ — SheetsClient ไม่มี set_budget"
+    except Exception as e:
+        return f"ตั้ง budget ไม่สำเร็จ — {e}"
+    return f"ตั้ง budget แล้ว: {category} {_format_money(monthly_limit)} บาท/เดือน"
+
+
+def _budget_status(client: SheetsClient) -> str:
+    budgets = client.get_budgets()
+    if not budgets:
+        return "ยังไม่มี budget ใช้: set budget Food 10000"
+
+    month = date.today().strftime("%Y-%m")
+    spent = client.get_spent_by_category(month)
+    lines = [f"Budget — {month}"]
+    for budget in budgets:
+        category = str(budget.get("Category", "")).strip()
+        if not category:
+            continue
+        limit = float(budget.get("Monthly Limit") or 0)
+        used = float(spent.get(category, 0))
+        pct = (used / limit * 100) if limit else 0
+        lines.append(
+            f"- {category}: {_format_money(used)}/{_format_money(limit)} ({pct:.0f}%)"
+        )
+    return "\n".join(lines) if len(lines) > 1 else "ยังไม่มี budget ใช้: set budget Food 10000"
+
+
+def _parse_add_recurring(text: str, client: SheetsClient) -> dict | None:
+    lower = text.lower().strip()
+    prefixes = (
+        "monthly ",
+        "recurring ",
+        "ตั้งรายเดือน ",
+        "ตั้งประจำ ",
+    )
+    if not lower.startswith(prefixes):
+        return None
+
+    cleaned = re.sub(
+        r"^(monthly|recurring|ตั้งรายเดือน|ตั้งประจำ)\s+",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    match = re.match(r"(income|expense|รายรับ|รายจ่าย)\s+(\d{1,2})\s+(.+)$", cleaned, flags=re.IGNORECASE)
+    if not match:
+        return {"error": "ใช้แบบนี้: monthly expense 5 Food Netflix 420 cardx"}
+
+    tx_type = match.group(1).lower()
+    tx_type = "income" if tx_type in ("income", "รายรับ") else "expense"
+    day = int(match.group(2))
+    if day < 1 or day > 31:
+        return {"error": "วันที่ของรายการประจำต้องอยู่ระหว่าง 1-31"}
+
+    rest = match.group(3).strip()
+    amount = _last_amount(rest)
+    if amount is None:
+        return {"error": "ไม่เจอจำนวนเงิน ใช้แบบนี้: monthly expense 5 Food Netflix 420 cardx"}
+    value, amount_match = amount
+
+    before_amount = rest[:amount_match.start()].strip()
+    after_amount = rest[amount_match.end():].strip()
+    account = _resolve_account_from_text(after_amount, client) or _resolve_account_from_text(rest, client)
+    if account is None:
+        account = "SCB Savings"
+
+    parts = before_amount.split(maxsplit=1)
+    if tx_type == "income":
+        category = "Income"
+        description = before_amount or "Income"
+        if parts and parts[0].lower() == "income":
+            description = parts[1] if len(parts) > 1 else "Income"
+    else:
+        if not parts:
+            return {"error": "ไม่เจอหมวดรายจ่าย ใช้แบบนี้: monthly expense 5 Food Netflix 420 cardx"}
+        category = parts[0]
+        description = parts[1] if len(parts) > 1 else category
+
+    description = _strip_account_from_description(description, account, client) or description
+    return {
+        "day": day,
+        "type": tx_type,
+        "category": category,
+        "description": description,
+        "amount": value,
+        "account": account,
+    }
+
+
+def _add_recurring(parsed: dict, client: SheetsClient) -> str:
+    if "error" in parsed:
+        return parsed["error"]
+    try:
+        client.add_recurring_item(
+            parsed["day"],
+            parsed["type"],
+            parsed["category"],
+            parsed["description"],
+            parsed["amount"],
+            parsed["account"],
+        )
+    except AttributeError:
+        return "เพิ่มรายการประจำไม่สำเร็จ — SheetsClient ไม่มี add_recurring_item"
+    except Exception as e:
+        return f"เพิ่มรายการประจำไม่สำเร็จ — {e}"
+
+    return (
+        f"เพิ่มรายการประจำแล้ว: ทุกวันที่ {parsed['day']} · {parsed['type']} · "
+        f"{parsed['description']} {_format_money(parsed['amount'])} บาท · {parsed['account']}"
+    )
+
+
+def _list_recurring(client: SheetsClient) -> str:
+    try:
+        items = client.get_recurring_items()
+    except AttributeError:
+        return "ยังไม่มีรายการประจำ"
+    if not items:
+        return "ยังไม่มีรายการประจำ ใช้: monthly expense 5 Food Netflix 420 cardx"
+
+    lines = ["รายการประจำรายเดือน:"]
+    for item in items:
+        lines.append(
+            f"- วันที่ {item.get('Day')} · {item.get('Type')} · "
+            f"{item.get('Description')} {_format_money(float(item.get('Amount') or 0))} บาท · "
+            f"{item.get('Account')} · last {item.get('LastRunMonth') or '-'}"
+        )
+    return "\n".join(lines)
+
+
+def _recurring_due_date(day: int, month: date) -> date:
+    last_day = calendar.monthrange(month.year, month.month)[1]
+    return date(month.year, month.month, min(day, last_day))
+
+
+def _apply_recurring(client: SheetsClient) -> str:
+    try:
+        items = client.get_recurring_items()
+    except AttributeError:
+        return "ยังไม่มีรายการประจำ"
+    if not items:
+        return "ยังไม่มีรายการประจำ"
+
+    month = date.today().strftime("%Y-%m")
+    applied = []
+    skipped = 0
+    for item in items:
+        if str(item.get("LastRunMonth", "")).strip() == month:
+            skipped += 1
+            continue
+
+        tx_type = str(item.get("Type", "")).strip().lower()
+        if tx_type not in ("income", "expense"):
+            skipped += 1
+            continue
+
+        account = str(item.get("Account", "")).strip() or "SCB Savings"
+        amount = float(item.get("Amount") or 0)
+        tx_date = _recurring_due_date(int(item.get("Day") or 1), date.today())
+        delta = _delta_for_account(account, amount, tx_type, client)
+        new_balance = client.update_account_balance(account, delta)
+        if new_balance is None:
+            return f"ลงรายการประจำไม่สำเร็จ — ไม่พบบัญชี {account}"
+
+        client.append_transaction(
+            tx_date=tx_date,
+            tx_type=tx_type,
+            category=str(item.get("Category", "")).strip() or ("Income" if tx_type == "income" else "อื่นๆ"),
+            description=str(item.get("Description", "")).strip(),
+            amount=amount,
+            note="recurring",
+            payment=account,
+        )
+        client.mark_recurring_item_run(int(item.get("_row")), month)
+        applied.append(
+            f"- {item.get('Description')} {_format_money(amount)} บาท · {account} "
+            f"(คงเหลือ {_format_money(new_balance)} บาท)"
+        )
+
+    if not applied:
+        return f"ไม่มีรายการประจำที่ต้องลงสำหรับ {month} ({skipped} รายการลงแล้ว/ข้าม)"
+    lines = [f"ลงรายการประจำแล้ว — {month}", *applied]
+    if skipped:
+        lines.append(f"ข้าม {skipped} รายการ")
+    return "\n".join(lines)
 
 
 def _is_add_category_command(lower: str) -> bool:

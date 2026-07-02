@@ -6,6 +6,8 @@ _AGENT_PREFIXES = ["april", "lexie", "george", "arizona"]
 _APRIL_KEYWORDS = [
     "manual", "help", "commands", "วิธีใช้", "คำสั่ง", "ช่วยเหลือ",
     "summary", "สรุป", "balance", "บัญชี",
+    "budget", "budgets", "งบ", "งบประมาณ", "ตั้งงบ",
+    "recurring", "monthly", "รายการประจำ", "รายเดือน", "ตั้งรายเดือน", "ตั้งประจำ", "run recurring", "ลงรายการประจำ",
     "undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด",
     "recent", "history", "ล่าสุด", "รายการล่าสุด",
     "categories", "category", "หมวด", "หมวดหมู่",

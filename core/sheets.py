@@ -32,6 +32,10 @@ class SheetsClient:
             self._categories = self._spreadsheet.worksheet("Categories")
         except WorksheetNotFound:
             self._categories = None
+        try:
+            self._recurring = self._spreadsheet.worksheet("Recurring")
+        except WorksheetNotFound:
+            self._recurring = None
 
     def append_transaction(self, tx_date: date, tx_type: str, category: str,
                            description: str, amount: float, note: str = "",
@@ -71,6 +75,17 @@ class SheetsClient:
 
     def get_budgets(self) -> list[dict]:
         return self._budget.get_all_records()
+
+    def set_budget(self, category: str, monthly_limit: float) -> None:
+        _ensure_header(self._budget, ["Category", "Monthly Limit"])
+        records = self._budget.get_all_records()
+        for i, row in enumerate(records, start=2):
+            existing_category = str(row.get("Category", "")).strip()
+            if existing_category.lower() == category.lower():
+                self._budget.update_cell(i, 1, existing_category or category)
+                self._budget.update_cell(i, 2, monthly_limit)
+                return
+        self._budget.append_row([category, monthly_limit])
 
     def get_accounts(self) -> list[dict]:
         return self._accounts.get_all_records()
@@ -112,6 +127,45 @@ class SheetsClient:
         keyword_text = ", ".join(deduped)
         self._categories.append_row([category, keyword_text])
 
+    def get_recurring_items(self) -> list[dict]:
+        if self._recurring is None:
+            return []
+        records = self._recurring.get_all_records()
+        indexed = []
+        for row_number, record in enumerate(records, start=2):
+            active = str(record.get("Active", "TRUE")).strip().lower()
+            if active in ("false", "no", "0", "inactive"):
+                continue
+            indexed.append({**record, "_row": row_number})
+        return indexed
+
+    def add_recurring_item(self, day: int, tx_type: str, category: str,
+                           description: str, amount: float, account: str) -> None:
+        if self._recurring is None:
+            self._recurring = self._spreadsheet.add_worksheet(
+                title="Recurring",
+                rows=100,
+                cols=8,
+            )
+        _ensure_header(
+            self._recurring,
+            ["Active", "Day", "Type", "Category", "Description", "Amount", "Account", "LastRunMonth"],
+        )
+        self._recurring.append_row([
+            "TRUE",
+            day,
+            tx_type,
+            category,
+            description,
+            amount,
+            account,
+            "",
+        ])
+
+    def mark_recurring_item_run(self, row_number: int, month: str) -> None:
+        if self._recurring is not None:
+            self._recurring.update_cell(row_number, 8, month)
+
     def update_account_balance(self, account: str, delta: float) -> float | None:
         records = self._accounts.get_all_records()
         for i, row in enumerate(records, start=2):
@@ -142,3 +196,13 @@ def _dedupe_case_insensitive(values: list[str]) -> list[str]:
         seen.add(key)
         deduped.append(cleaned)
     return deduped
+
+
+def _worksheet_is_empty(worksheet) -> bool:
+    values = worksheet.get_all_values()
+    return not values or all(not any(str(cell).strip() for cell in row) for row in values)
+
+
+def _ensure_header(worksheet, headers: list[str]) -> None:
+    if _worksheet_is_empty(worksheet):
+        worksheet.update([headers], "A1")
