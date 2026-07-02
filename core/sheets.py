@@ -26,8 +26,11 @@ class SheetsClient:
         gc = gspread.authorize(creds)
         self._spreadsheet = gc.open_by_key(spreadsheet_id)
         self._transactions = self._spreadsheet.worksheet("Transactions")
-        self._budget = self._spreadsheet.worksheet("Budget")
         self._accounts = self._spreadsheet.worksheet("Accounts")
+        try:
+            self._budget = self._spreadsheet.worksheet("Budget")
+        except WorksheetNotFound:
+            self._budget = None
         try:
             self._categories = self._spreadsheet.worksheet("Categories")
         except WorksheetNotFound:
@@ -78,9 +81,17 @@ class SheetsClient:
         return records
 
     def get_budgets(self) -> list[dict]:
+        if self._budget is None:
+            return []
         return self._budget.get_all_records()
 
     def set_budget(self, category: str, monthly_limit: float) -> None:
+        if self._budget is None:
+            self._budget = self._spreadsheet.add_worksheet(
+                title="Budget",
+                rows=100,
+                cols=2,
+            )
         _ensure_header(self._budget, ["Category", "Monthly Limit"])
         records = self._budget.get_all_records()
         for i, row in enumerate(records, start=2):

@@ -720,7 +720,7 @@ def _parse_add_account_alias(text: str) -> tuple[str, str] | None:
     return alias, account
 
 
-def _add_account_alias(text: str, client: SheetsClient) -> str:
+def _add_account_alias(text: str, client: AprilDataSource) -> str:
     parsed = _parse_add_account_alias(text)
     if parsed is None:
         return "ใช้แบบนี้: add alias เงินเก็บ: SCB Dividend"

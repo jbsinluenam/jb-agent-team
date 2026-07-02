@@ -1,6 +1,33 @@
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
+from gspread.exceptions import WorksheetNotFound
 from core.sheets import SheetsClient
+
+
+def test_init_allows_missing_budget_tab(monkeypatch):
+    monkeypatch.setenv("GOOGLE_SHEETS_CREDENTIALS_JSON", "{}")
+    spreadsheet = MagicMock()
+    transactions = MagicMock()
+    accounts = MagicMock()
+
+    def worksheet(title):
+        if title == "Transactions":
+            return transactions
+        if title == "Accounts":
+            return accounts
+        raise WorksheetNotFound
+
+    spreadsheet.worksheet.side_effect = worksheet
+    gc = MagicMock()
+    gc.open_by_key.return_value = spreadsheet
+
+    with patch("core.sheets.Credentials.from_service_account_info", return_value=object()):
+        with patch("core.sheets.gspread.authorize", return_value=gc):
+            client = SheetsClient()
+
+    assert client._budget is None
+    assert client._transactions is transactions
+    assert client._accounts is accounts
 
 
 def test_get_last_transaction_returns_last_record():
@@ -110,6 +137,30 @@ def test_set_budget_creates_header_and_appends_new_category():
 
     client.set_budget("Food", 10000)
 
+    worksheet.update.assert_called_once_with([["Category", "Monthly Limit"]], "A1")
+    worksheet.append_row.assert_called_once_with(["Food", 10000])
+
+
+def test_get_budgets_returns_empty_when_tab_missing():
+    client = SheetsClient.__new__(SheetsClient)
+    client._budget = None
+
+    assert client.get_budgets() == []
+
+
+def test_set_budget_creates_tab_when_missing():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = []
+    worksheet.get_all_records.return_value = []
+    spreadsheet = MagicMock()
+    spreadsheet.add_worksheet.return_value = worksheet
+    client._spreadsheet = spreadsheet
+    client._budget = None
+
+    client.set_budget("Food", 10000)
+
+    spreadsheet.add_worksheet.assert_called_once_with(title="Budget", rows=100, cols=2)
     worksheet.update.assert_called_once_with([["Category", "Monthly Limit"]], "A1")
     worksheet.append_row.assert_called_once_with(["Food", 10000])
 
