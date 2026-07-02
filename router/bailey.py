@@ -3,7 +3,13 @@ import router.layer3 as layer3
 
 _AGENT_PREFIXES = ["april", "lexie", "george", "arizona"]
 
-_APRIL_KEYWORDS = ["summary", "สรุป", "balance", "บัญชี"]
+_APRIL_KEYWORDS = [
+    "summary", "สรุป", "balance", "บัญชี",
+    "undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด",
+    "recent", "history", "ล่าสุด", "รายการล่าสุด",
+    "categories", "category", "หมวด", "หมวดหมู่",
+    "add category", "เพิ่ม category", "เพิ่มหมวด", "เพิ่มหมวดหมู่",
+]
 _GEORGE_KEYWORDS = ["เที่ยว", "ทริป", "จอง", "บิน", "นัด", "ตั๋ว", "โรงแรม", "passport", "วีซ่า", "checklist"]
 _ARIZONA_KEYWORDS = [
     # negative
@@ -29,6 +35,8 @@ def route(text: str) -> str:
     lower = text.lower().strip()
 
     if any(w in lower for w in _APRIL_KEYWORDS):
+        return "april"
+    if lower.startswith("delete ") or lower.startswith("ลบ "):
         return "april"
     if parse(text) is not None:
         return "april"

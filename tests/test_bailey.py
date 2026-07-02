@@ -57,6 +57,26 @@ def test_route_summary_thai():
     assert route("สรุป") == "april"
 
 
+def test_route_april_undo_keyword():
+    assert route("undo") == "april"
+
+
+def test_route_april_add_category_keyword():
+    assert route("add category Subscription: openai, netflix") == "april"
+
+
+def test_route_april_recent_keyword():
+    assert route("recent") == "april"
+
+
+def test_route_april_delete_number_keyword():
+    assert route("delete 1") == "april"
+
+
+def test_route_april_delete_number_thai():
+    assert route("ลบ 1") == "april"
+
+
 def test_route_arizona_stressed():
     assert route("เครียดมากวันนี้") == "arizona"
 

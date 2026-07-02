@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 from agents.april import handle
 
@@ -8,6 +9,9 @@ def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_
     client.get_accounts.return_value = accounts or []
     client.get_budgets.return_value = budgets or []
     client.get_spent_by_category.return_value = spent or {}
+    client.get_expense_categories.return_value = {}
+    client.get_last_transaction.return_value = None
+    client.get_recent_transactions.return_value = []
     client.update_account_balance.return_value = new_balance
     return client
 
@@ -23,6 +27,117 @@ def test_expense_records_to_sheets():
     assert kwargs["tx_type"] == "expense"
     assert kwargs["amount"] == 65.0
     assert kwargs["category"] == "Food"
+
+
+def test_expense_accepts_two_decimal_amount():
+    client = make_client(new_balance=49812.2)
+    result = handle("ราดหน้า 187.80", client)
+    assert "187.80" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["amount"] == 187.80
+    client.update_account_balance.assert_called_once_with("SCB Savings", -187.80)
+
+
+def test_expense_uses_last_number_as_amount():
+    client = make_client()
+    result = handle("ซื้อ 2 ชิ้น 100", client)
+    assert "100" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["amount"] == 100.0
+    assert kwargs["description"] == "ซื้อ 2 ชิ้น"
+
+
+def test_expense_detects_payment_before_amount():
+    client = make_client(new_balance=397.0)
+    result = handle("กาแฟ ktc 65", client)
+    assert "KTC ROP" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["description"] == "กาแฟ"
+    assert kwargs["payment"] == "KTC ROP"
+    client.update_account_balance.assert_called_once_with("KTC ROP", 65.0)
+
+
+def test_expense_detects_payment_after_baht_word():
+    client = make_client(new_balance=397.0)
+    result = handle("กาแฟ 65 บาท ktc", client)
+    assert "KTC ROP" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["description"] == "กาแฟ"
+    assert kwargs["payment"] == "KTC ROP"
+
+
+def test_expense_accepts_yesterday_date_thai():
+    client = make_client()
+    result = handle("เมื่อวาน กาแฟ 65", client)
+    expected = date.today() - timedelta(days=1)
+    assert expected.isoformat() in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["tx_date"] == expected
+    assert kwargs["description"] == "กาแฟ"
+
+
+def test_expense_accepts_yesterday_date_english():
+    client = make_client()
+    result = handle("กาแฟ 65 yesterday", client)
+    expected = date.today() - timedelta(days=1)
+    assert expected.isoformat() in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["tx_date"] == expected
+    assert kwargs["description"] == "กาแฟ"
+
+
+def test_expense_accepts_iso_date():
+    client = make_client()
+    result = handle("2026-06-30 ราดหน้า 187.80", client)
+    assert "2026-06-30" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["tx_date"] == date(2026, 6, 30)
+    assert kwargs["description"] == "ราดหน้า"
+
+
+def test_expense_rejects_more_than_two_decimal_places():
+    client = make_client()
+    result = handle("ราดหน้า 187.899", client)
+    assert "ไม่เจอ" in result
+    client.append_transaction.assert_not_called()
+
+
+def test_expense_uses_added_category_keywords():
+    client = make_client()
+    client.get_expense_categories.return_value = {
+        "Subscription": ["openai", "netflix"],
+    }
+    result = handle("openai 699 ttb", client)
+    assert "Subscription" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["category"] == "Subscription"
+
+
+def test_add_category_records_keywords():
+    client = make_client()
+    result = handle("add category Subscription: openai, netflix", client)
+    assert "เพิ่ม category แล้ว" in result
+    client.add_expense_category.assert_called_once_with(
+        "Subscription",
+        ["Subscription", "openai", "netflix"],
+    )
+
+
+def test_add_category_requires_colon():
+    client = make_client()
+    result = handle("add category Subscription openai netflix", client)
+    assert "ใช้แบบนี้" in result
+    client.add_expense_category.assert_not_called()
+
+
+def test_list_added_categories():
+    client = make_client()
+    client.get_expense_categories.return_value = {
+        "Subscription": ["openai", "netflix"],
+    }
+    result = handle("categories", client)
+    assert "Subscription" in result
+    assert "openai" in result
 
 
 def test_expense_with_payment_method():
@@ -48,6 +163,163 @@ def test_income_records_to_sheets():
     assert kwargs["amount"] == 50000.0
 
 
+def test_undo_last_expense_deletes_row_and_reverses_balance():
+    client = make_client(new_balance=50000.0)
+    client.get_last_transaction.return_value = {
+        "Type": "expense",
+        "Category": "Food",
+        "Description": "กาแฟ",
+        "Amount": 65,
+        "Payment": "",
+    }
+    result = handle("undo", client)
+    assert "ลบรายการล่าสุดแล้ว" in result
+    client.get_last_transaction.assert_called_once()
+    client.delete_last_transaction.assert_called_once()
+    client.update_account_balance.assert_called_once_with("SCB Savings", 65.0)
+
+
+def test_undo_last_credit_expense_reverses_outstanding():
+    client = make_client(new_balance=332.0)
+    client.get_last_transaction.return_value = {
+        "Type": "expense",
+        "Category": "Food",
+        "Description": "กาแฟ",
+        "Amount": 65,
+        "Payment": "KTC ROP",
+    }
+    handle("ลบล่าสุด", client)
+    client.update_account_balance.assert_called_once_with("KTC ROP", -65.0)
+
+
+def test_undo_last_income_reverses_scb_balance():
+    client = make_client(new_balance=100000.0)
+    client.get_last_transaction.return_value = {
+        "Type": "income",
+        "Category": "Income",
+        "Description": "เงินเดือน",
+        "Amount": 50000,
+        "Payment": "",
+    }
+    handle("delete last", client)
+    client.update_account_balance.assert_called_once_with("SCB Savings", -50000.0)
+
+
+def test_undo_does_not_delete_when_balance_update_fails():
+    client = make_client()
+    client.get_last_transaction.return_value = {
+        "Type": "expense",
+        "Category": "Food",
+        "Description": "กาแฟ",
+        "Amount": 65,
+        "Payment": "",
+    }
+    client.update_account_balance.side_effect = RuntimeError("boom")
+    result = handle("undo", client)
+    assert "ยังไม่ลบรายการ" in result
+    client.delete_last_transaction.assert_not_called()
+
+
+def test_recent_transactions_lists_numbered_items():
+    client = make_client()
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Date": "2026-07-01",
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "KTC ROP",
+        },
+        {
+            "_row": 3,
+            "Date": "2026-07-01",
+            "Type": "income",
+            "Category": "Income",
+            "Description": "เงินเดือน",
+            "Amount": 50000,
+            "Payment": "",
+        },
+    ]
+    result = handle("recent", client)
+    assert "1. 2026-07-01" in result
+    assert "กาแฟ 65 บาท" in result
+    assert "2. 2026-07-01" in result
+    assert "เงินเดือน 50,000 บาท" in result
+
+
+def test_delete_recent_reverses_balance_and_deletes_row():
+    client = make_client(new_balance=50000.0)
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "",
+        },
+    ]
+    result = handle("delete 1", client)
+    assert "ลบรายการแล้ว" in result
+    client.update_account_balance.assert_called_once_with("SCB Savings", 65.0)
+    client.delete_transaction_row.assert_called_once_with(4)
+
+
+def test_delete_recent_credit_expense_reverses_outstanding():
+    client = make_client(new_balance=332.0)
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "KTC ROP",
+        },
+    ]
+    handle("ลบ 1", client)
+    client.update_account_balance.assert_called_once_with("KTC ROP", -65.0)
+    client.delete_transaction_row.assert_called_once_with(4)
+
+
+def test_delete_recent_rejects_out_of_range_number():
+    client = make_client()
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "",
+        },
+    ]
+    result = handle("delete 2", client)
+    assert "เลขรายการไม่ถูกต้อง" in result
+    client.update_account_balance.assert_not_called()
+    client.delete_transaction_row.assert_not_called()
+
+
+def test_delete_recent_does_not_delete_when_balance_update_fails():
+    client = make_client()
+    client.get_recent_transactions.return_value = [
+        {
+            "_row": 4,
+            "Type": "expense",
+            "Category": "Food",
+            "Description": "กาแฟ",
+            "Amount": 65,
+            "Payment": "",
+        },
+    ]
+    client.update_account_balance.side_effect = RuntimeError("boom")
+    result = handle("delete 1", client)
+    assert "ยังไม่ลบรายการ" in result
+    client.delete_transaction_row.assert_not_called()
+
+
 def test_summary_keyword():
     client = make_client(
         transactions=[
@@ -63,6 +335,17 @@ def test_summary_keyword():
     assert "1,000" in result
     assert "200" in result
     assert "SCB Savings" in result
+
+
+def test_summary_preserves_decimal_amounts():
+    client = make_client(
+        transactions=[
+            {"Type": "expense", "Amount": 187.8, "Category": "Food"},
+        ],
+        accounts=[],
+    )
+    result = handle("summary", client)
+    assert "187.80" in result
 
 
 def test_summary_thai_keyword():

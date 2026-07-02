@@ -3,6 +3,7 @@ import os
 from datetime import date
 
 import gspread
+from gspread.exceptions import WorksheetNotFound
 from google.oauth2.service_account import Credentials
 
 SCOPES = [
@@ -27,12 +28,40 @@ class SheetsClient:
         self._transactions = self._spreadsheet.worksheet("Transactions")
         self._budget = self._spreadsheet.worksheet("Budget")
         self._accounts = self._spreadsheet.worksheet("Accounts")
+        try:
+            self._categories = self._spreadsheet.worksheet("Categories")
+        except WorksheetNotFound:
+            self._categories = None
 
     def append_transaction(self, tx_date: date, tx_type: str, category: str,
                            description: str, amount: float, note: str = "",
                            payment: str = "") -> None:
         row = [tx_date.isoformat(), tx_type, category, description, amount, note, payment]
         self._transactions.append_row(row)
+
+    def get_last_transaction(self) -> dict | None:
+        records = self._transactions.get_all_records()
+        if not records:
+            return None
+        return records[-1]
+
+    def get_recent_transactions(self, limit: int = 5) -> list[dict]:
+        records = self._transactions.get_all_records()
+        indexed = []
+        for row_number, record in enumerate(records, start=2):
+            indexed.append({**record, "_row": row_number})
+        return list(reversed(indexed[-limit:]))
+
+    def delete_last_transaction(self) -> dict | None:
+        txn = self.get_last_transaction()
+        if txn is None:
+            return None
+        records = self._transactions.get_all_records()
+        self._transactions.delete_rows(len(records) + 1)
+        return txn
+
+    def delete_transaction_row(self, row_number: int) -> None:
+        self._transactions.delete_rows(row_number)
 
     def get_transactions(self, month: str = "") -> list[dict]:
         records = self._transactions.get_all_records()
@@ -45,6 +74,43 @@ class SheetsClient:
 
     def get_accounts(self) -> list[dict]:
         return self._accounts.get_all_records()
+
+    def get_expense_categories(self) -> dict[str, list[str]]:
+        if self._categories is None:
+            return {}
+        records = self._categories.get_all_records()
+        categories: dict[str, list[str]] = {}
+        for row in records:
+            category = str(row.get("Category", "")).strip()
+            raw_keywords = str(row.get("Keywords", "")).strip()
+            if not category:
+                continue
+            keywords = [k.strip() for k in raw_keywords.split(",") if k.strip()]
+            categories[category] = keywords
+        return categories
+
+    def add_expense_category(self, category: str, keywords: list[str]) -> None:
+        if self._categories is None:
+            self._categories = self._spreadsheet.add_worksheet(
+                title="Categories",
+                rows=100,
+                cols=2,
+            )
+            self._categories.append_row(["Category", "Keywords"])
+
+        records = self._categories.get_all_records()
+        for i, row in enumerate(records, start=2):
+            existing_category = str(row.get("Category", "")).strip()
+            if existing_category.lower() == category.lower():
+                existing = str(row.get("Keywords", "")).strip()
+                existing_keywords = [k.strip() for k in existing.split(",") if k.strip()]
+                merged = _dedupe_case_insensitive([existing_category, *existing_keywords, *keywords])
+                keyword_text = ", ".join(merged)
+                self._categories.update_cell(i, 2, keyword_text)
+                return
+        deduped = _dedupe_case_insensitive([category, *keywords])
+        keyword_text = ", ".join(deduped)
+        self._categories.append_row([category, keyword_text])
 
     def update_account_balance(self, account: str, delta: float) -> float | None:
         records = self._accounts.get_all_records()
@@ -63,3 +129,16 @@ class SheetsClient:
                 cat = r["Category"]
                 spent[cat] = spent.get(cat, 0) + r["Amount"]
         return spent
+
+
+def _dedupe_case_insensitive(values: list[str]) -> list[str]:
+    seen = set()
+    deduped = []
+    for value in values:
+        cleaned = value.strip()
+        key = cleaned.lower()
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        deduped.append(cleaned)
+    return deduped
