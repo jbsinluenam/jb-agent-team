@@ -537,6 +537,11 @@ def test_manual_keyword_lists_core_commands():
     assert "transfer 1000 from SCB Savings to Dime Save" in result
     assert "summary / สรุป" in result
     assert "delete 1 / ลบ 1" in result
+    assert "budget Food 10000" in result
+    assert "ตั้งรายเดือน รายจ่าย 5 Food Netflix 420 cardx" in result
+    assert "apply recurring" in result
+    assert "เป๋าตังค์" in result
+    assert "ผ่อนรถ" in result
     client.append_transaction.assert_not_called()
 
 
