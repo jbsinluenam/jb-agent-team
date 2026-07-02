@@ -525,6 +525,18 @@ def test_balance_keyword():
     assert "KTC ROP" in result
 
 
+def test_manual_keyword_lists_core_commands():
+    client = make_client()
+    result = handle("manual", client)
+    assert "April commands" in result
+    assert "กาแฟ 65 cardx" in result
+    assert "รับเงิน 500 Dime Save" in result
+    assert "transfer 1000 from SCB Savings to Dime Save" in result
+    assert "summary / สรุป" in result
+    assert "delete 1 / ลบ 1" in result
+    client.append_transaction.assert_not_called()
+
+
 def test_expense_deducts_paotung():
     client = make_client(new_balance=381.0)
     result = handle("ข้าว 91 เป๋าตัง", client)

@@ -57,6 +57,14 @@ def test_route_summary_thai():
     assert route("สรุป") == "april"
 
 
+def test_route_april_manual_keyword():
+    assert route("manual") == "april"
+
+
+def test_route_april_manual_thai_keyword():
+    assert route("วิธีใช้") == "april"
+
+
 def test_route_april_undo_keyword():
     assert route("undo") == "april"
 

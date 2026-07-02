@@ -4,6 +4,7 @@ import router.layer3 as layer3
 _AGENT_PREFIXES = ["april", "lexie", "george", "arizona"]
 
 _APRIL_KEYWORDS = [
+    "manual", "help", "commands", "วิธีใช้", "คำสั่ง", "ช่วยเหลือ",
     "summary", "สรุป", "balance", "บัญชี",
     "undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด",
     "recent", "history", "ล่าสุด", "รายการล่าสุด",

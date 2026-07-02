@@ -26,6 +26,8 @@ def handle(text: str, client: SheetsClient | None = None) -> str:
 
     lower = text.lower().strip()
 
+    if lower in ("manual", "help", "commands", "วิธีใช้", "คำสั่ง", "ช่วยเหลือ"):
+        return _manual()
     if lower in ("undo", "delete last", "ลบล่าสุด", "ลบรายการล่าสุด", "ยกเลิกล่าสุด"):
         return _undo_last(client)
     if lower in ("recent", "history", "ล่าสุด", "รายการล่าสุด"):
@@ -112,6 +114,42 @@ def _balance(client: SheetsClient) -> str:
             bal = float(a.get("Balance") or 0)
             lines.append(f"  {a['Account']}: {_format_money(bal)}")
     return "\n".join(lines)
+
+
+def _manual() -> str:
+    return "\n".join([
+        "April commands",
+        "",
+        "บันทึกรายจ่าย:",
+        "- กาแฟ 65",
+        "- กาแฟ 65 cardx",
+        "- coffee 10 Dime Save",
+        "- เมื่อวาน ข้าว 120 cash",
+        "",
+        "บันทึกรายรับ:",
+        "- เงินเดือน 50000",
+        "- รับเงิน 500 Dime Save",
+        "- ได้เงินคืน 500 cardx",
+        "",
+        "โอนเงิน:",
+        "- transfer 1000 from SCB Savings to Dime Save",
+        "- โอน 100 จาก SCB Savings ไป cardx",
+        "",
+        "ดูข้อมูล:",
+        "- summary / สรุป",
+        "- balance / บัญชี",
+        "- recent / history / ล่าสุด",
+        "- categories / หมวด",
+        "",
+        "จัดการรายการ:",
+        "- undo / ลบล่าสุด",
+        "- delete 1 / ลบ 1",
+        "",
+        "เพิ่มหมวดรายจ่าย:",
+        "- add category Subscription: openai, netflix",
+        "",
+        "บัญชีใช้ได้ทั้งชื่อเต็มและ alias เช่น ktc, ttb, cardx, cash, paotung, dime save, globlex, krungsri, binance th",
+    ])
 
 
 CREDIT_ACCOUNT_TYPES = {"credit"}
