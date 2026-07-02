@@ -26,7 +26,7 @@ PAYMENT_TO_ACCOUNT = {
     "": "SCB Savings",
     "KTC ROP": "KTC ROP",
     "TTB Absolute": "TTB Absolute",
-    "CardX": "CardX",
+    "CardX": "CardX Installments",
     "Cash": "Cash",
     "Paotung": "Paotung",
 }

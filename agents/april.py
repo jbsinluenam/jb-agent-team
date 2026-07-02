@@ -104,7 +104,7 @@ def _balance(client: SheetsClient) -> str:
     return "\n".join(lines)
 
 
-CREDIT_ACCOUNTS = {"KTC ROP", "TTB Absolute", "CardX"}
+CREDIT_ACCOUNTS = {"KTC ROP", "TTB Absolute", "CardX Installments"}
 
 
 def _format_money(amount: float) -> str:

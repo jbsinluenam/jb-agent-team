@@ -147,6 +147,13 @@ def test_expense_with_payment_method():
     client.update_account_balance.assert_called_once_with("KTC ROP", 65.0)
 
 
+def test_expense_with_cardx_uses_installments_account():
+    client = make_client(new_balance=1065.0)
+    result = handle("กาแฟ 65 cardx", client)
+    assert "CardX" in result
+    client.update_account_balance.assert_called_once_with("CardX Installments", 65.0)
+
+
 def test_expense_deducts_scb_by_default():
     client = make_client(new_balance=49935.0)
     handle("กาแฟ 65", client)
@@ -190,6 +197,19 @@ def test_undo_last_credit_expense_reverses_outstanding():
     }
     handle("ลบล่าสุด", client)
     client.update_account_balance.assert_called_once_with("KTC ROP", -65.0)
+
+
+def test_undo_last_cardx_expense_reverses_installments_account():
+    client = make_client(new_balance=1000.0)
+    client.get_last_transaction.return_value = {
+        "Type": "expense",
+        "Category": "Food",
+        "Description": "กาแฟ",
+        "Amount": 65,
+        "Payment": "CardX",
+    }
+    handle("ลบล่าสุด", client)
+    client.update_account_balance.assert_called_once_with("CardX Installments", -65.0)
 
 
 def test_undo_last_income_reverses_scb_balance():
