@@ -73,6 +73,14 @@ def test_route_april_add_category_keyword():
     assert route("add category Subscription: openai, netflix") == "april"
 
 
+def test_route_april_add_account_alias_keyword():
+    assert route("add alias เงินเก็บ: SCB Dividend") == "april"
+
+
+def test_route_april_add_account_alias_thai_keyword():
+    assert route("เพิ่มชื่อบัญชี เงินเก็บ: SCB Dividend") == "april"
+
+
 def test_route_april_recent_keyword():
     assert route("recent") == "april"
 

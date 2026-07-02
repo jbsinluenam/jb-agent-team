@@ -31,6 +31,7 @@ def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_
     client = MagicMock()
     client.get_transactions.return_value = transactions or []
     client.get_accounts.return_value = accounts if accounts is not None else DEFAULT_ACCOUNTS
+    client.get_account_aliases.return_value = {}
     client.get_budgets.return_value = budgets or []
     client.get_spent_by_category.return_value = spent or {}
     client.get_expense_categories.return_value = {}
@@ -155,6 +156,20 @@ def test_add_category_requires_colon():
     client.add_expense_category.assert_not_called()
 
 
+def test_add_account_alias_records_resolved_account():
+    client = make_client()
+    result = handle("add alias เงินเก็บ: SCB Dividend", client)
+    assert "เพิ่ม alias แล้ว" in result
+    client.add_account_alias.assert_called_once_with("เงินเก็บ", "SCB Dividend")
+
+
+def test_add_account_alias_rejects_unknown_account():
+    client = make_client()
+    result = handle("add alias unknown: Not Real", client)
+    assert "ไม่พบบัญชี" in result
+    client.add_account_alias.assert_not_called()
+
+
 def test_list_added_categories():
     client = make_client()
     client.get_expense_categories.return_value = {
@@ -194,6 +209,14 @@ def test_expense_can_use_investment_account_alias():
     result = handle("coffee 10 globlex", client)
     assert "Thai Stocks (Globlex)" in result
     client.update_account_balance.assert_called_once_with("Thai Stocks (Globlex)", -10.0)
+
+
+def test_expense_can_use_sheet_account_alias():
+    client = make_client(new_balance=22258.0)
+    client.get_account_aliases.return_value = {"เงินเก็บ": "SCB Dividend"}
+    result = handle("coffee 10 เงินเก็บ", client)
+    assert "SCB Dividend" in result
+    client.update_account_balance.assert_called_once_with("SCB Dividend", -10.0)
 
 
 def test_expense_supports_all_account_aliases():
@@ -634,6 +657,7 @@ def test_manual_keyword_lists_core_commands():
     assert "summary / สรุป" in result
     assert "delete 1 / ลบ 1" in result
     assert "budget Food 10000" in result
+    assert "add alias เงินเก็บ: SCB Dividend" in result
     assert "ตั้งรายเดือน รายจ่าย 5 Food Netflix 420 cardx" in result
     assert "apply recurring" in result
     assert "เป๋าตังค์" in result

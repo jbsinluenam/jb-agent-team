@@ -36,6 +36,10 @@ class SheetsClient:
             self._recurring = self._spreadsheet.worksheet("Recurring")
         except WorksheetNotFound:
             self._recurring = None
+        try:
+            self._account_aliases = self._spreadsheet.worksheet("AccountAliases")
+        except WorksheetNotFound:
+            self._account_aliases = None
 
     def append_transaction(self, tx_date: date, tx_type: str, category: str,
                            description: str, amount: float, note: str = "",
@@ -89,6 +93,36 @@ class SheetsClient:
 
     def get_accounts(self) -> list[dict]:
         return self._accounts.get_all_records()
+
+    def get_account_aliases(self) -> dict[str, str]:
+        if self._account_aliases is None:
+            return {}
+        records = self._account_aliases.get_all_records()
+        aliases: dict[str, str] = {}
+        for row in records:
+            alias = str(row.get("Alias", "")).strip()
+            account = str(row.get("Account", "")).strip()
+            if alias and account:
+                aliases[alias] = account
+        return aliases
+
+    def add_account_alias(self, alias: str, account: str) -> None:
+        if self._account_aliases is None:
+            self._account_aliases = self._spreadsheet.add_worksheet(
+                title="AccountAliases",
+                rows=100,
+                cols=2,
+            )
+        _ensure_header(self._account_aliases, ["Alias", "Account"])
+
+        records = self._account_aliases.get_all_records()
+        for i, row in enumerate(records, start=2):
+            existing_alias = str(row.get("Alias", "")).strip()
+            if existing_alias.lower() == alias.lower():
+                self._account_aliases.update_cell(i, 1, existing_alias or alias)
+                self._account_aliases.update_cell(i, 2, account)
+                return
+        self._account_aliases.append_row([alias, account])
 
     def get_expense_categories(self) -> dict[str, list[str]]:
         if self._categories is None:

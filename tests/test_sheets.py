@@ -130,6 +130,59 @@ def test_set_budget_updates_existing_category_case_insensitively():
     worksheet.append_row.assert_not_called()
 
 
+def test_get_account_aliases_returns_alias_mapping():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_records.return_value = [
+        {"Alias": "เงินเก็บ", "Account": "SCB Dividend"},
+        {"Alias": "", "Account": "SCB Savings"},
+        {"Alias": "bad", "Account": ""},
+    ]
+    client._account_aliases = worksheet
+
+    assert client.get_account_aliases() == {"เงินเก็บ": "SCB Dividend"}
+
+
+def test_get_account_aliases_returns_empty_when_tab_missing():
+    client = SheetsClient.__new__(SheetsClient)
+    client._account_aliases = None
+
+    assert client.get_account_aliases() == {}
+
+
+def test_add_account_alias_creates_tab_when_missing():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = []
+    worksheet.get_all_records.return_value = []
+    spreadsheet = MagicMock()
+    spreadsheet.add_worksheet.return_value = worksheet
+    client._spreadsheet = spreadsheet
+    client._account_aliases = None
+
+    client.add_account_alias("เงินเก็บ", "SCB Dividend")
+
+    spreadsheet.add_worksheet.assert_called_once_with(title="AccountAliases", rows=100, cols=2)
+    worksheet.update.assert_called_once_with([["Alias", "Account"]], "A1")
+    worksheet.append_row.assert_called_once_with(["เงินเก็บ", "SCB Dividend"])
+
+
+def test_add_account_alias_updates_existing_alias_case_insensitively():
+    client = SheetsClient.__new__(SheetsClient)
+    worksheet = MagicMock()
+    worksheet.get_all_values.return_value = [["Alias", "Account"]]
+    worksheet.get_all_records.return_value = [
+        {"Alias": "DIME", "Account": "Dime Save"},
+    ]
+    client._account_aliases = worksheet
+
+    client.add_account_alias("dime", "Dime USD")
+
+    worksheet.update_cell.assert_any_call(2, 1, "DIME")
+    worksheet.update_cell.assert_any_call(2, 2, "Dime USD")
+    worksheet.append_row.assert_not_called()
+
+
 def test_get_recurring_items_returns_active_items_with_rows():
     client = SheetsClient.__new__(SheetsClient)
     worksheet = MagicMock()

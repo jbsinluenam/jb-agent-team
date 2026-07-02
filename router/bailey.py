@@ -15,7 +15,10 @@ _APRIL_EXACT_KEYWORDS = {
 }
 _APRIL_PREFIXES = (
     "add category ",
+    "add alias ",
     "เพิ่ม category ",
+    "เพิ่ม alias ",
+    "เพิ่มชื่อบัญชี ",
     "เพิ่มหมวด ",
     "เพิ่มหมวดหมู่ ",
     "set budget ",

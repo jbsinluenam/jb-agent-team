@@ -14,6 +14,7 @@ _client = None
 class AprilContext:
     client: SheetsClient
     _accounts: list[dict] | None = None
+    _account_aliases: dict[str, str] | None = None
     _expense_categories: dict[str, list[str]] | None = None
     _budgets: list[dict] | None = None
     _spent_by_month: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -25,6 +26,14 @@ class AprilContext:
         if self._accounts is None:
             self._accounts = self.client.get_accounts()
         return self._accounts
+
+    def get_account_aliases(self) -> dict[str, str]:
+        if self._account_aliases is None:
+            try:
+                self._account_aliases = self.client.get_account_aliases()
+            except AttributeError:
+                self._account_aliases = {}
+        return self._account_aliases
 
     def get_expense_categories(self) -> dict[str, list[str]]:
         if self._expense_categories is None:
@@ -40,6 +49,9 @@ class AprilContext:
         if month not in self._spent_by_month:
             self._spent_by_month[month] = self.client.get_spent_by_category(month)
         return self._spent_by_month[month]
+
+
+AprilDataSource = SheetsClient | AprilContext
 
 
 def _get_client() -> SheetsClient:
@@ -72,6 +84,8 @@ def handle(text: str, client: SheetsClient | None = None) -> str:
         return _delete_recent(delete_number, ctx)
     if lower in ("categories", "category", "หมวด", "หมวดหมู่"):
         return _list_categories(ctx)
+    if _is_add_account_alias_command(lower):
+        return _add_account_alias(text, ctx)
     if _is_add_category_command(lower):
         return _add_category(text, ctx)
     if lower in ("budget", "budgets", "งบ", "งบประมาณ"):
@@ -194,8 +208,9 @@ def _manual() -> str:
         "- undo / ลบล่าสุด",
         "- delete 1 / ลบ 1",
         "",
-        "เพิ่มหมวดรายจ่าย:",
+        "ตั้งค่า:",
         "- add category Subscription: openai, netflix",
+        "- add alias เงินเก็บ: SCB Dividend",
         "",
         "Budget:",
         "- set budget Food 10000",
@@ -232,7 +247,7 @@ def _get_expense_categories(client: SheetsClient) -> dict[str, list[str]]:
     return categories if isinstance(categories, dict) else {}
 
 
-def _get_accounts(client: SheetsClient) -> list[dict]:
+def _get_accounts(client: AprilDataSource) -> list[dict]:
     try:
         accounts = client.get_accounts()
     except AttributeError:
@@ -240,7 +255,7 @@ def _get_accounts(client: SheetsClient) -> list[dict]:
     return accounts if isinstance(accounts, list) else []
 
 
-def _account_names(client: SheetsClient) -> list[str]:
+def _account_names(client: AprilDataSource) -> list[str]:
     return [
         str(a.get("Account", "")).strip()
         for a in _get_accounts(client)
@@ -252,7 +267,15 @@ def _normalize_lookup(value: str) -> str:
     return re.sub(r"[^a-z0-9ก-๙]+", " ", value.lower()).strip()
 
 
-def _account_aliases(accounts: list[dict]) -> dict[str, str]:
+def _sheet_account_aliases(client: AprilDataSource) -> dict[str, str]:
+    try:
+        aliases = client.get_account_aliases()
+    except AttributeError:
+        return {}
+    return aliases if isinstance(aliases, dict) else {}
+
+
+def _account_aliases(accounts: list[dict], extra_aliases: dict[str, str] | None = None) -> dict[str, str]:
     aliases = {
         "scb": "SCB Savings",
         "scb savings": "SCB Savings",
@@ -294,6 +317,10 @@ def _account_aliases(accounts: list[dict]) -> dict[str, str]:
         aliases[raw_alias] = payment
 
     account_names = {str(a.get("Account", "")).strip() for a in accounts}
+    if extra_aliases:
+        for alias, account in extra_aliases.items():
+            aliases[str(alias).strip()] = str(account).strip()
+
     for account in account_names:
         if not account:
             continue
@@ -311,9 +338,9 @@ def _account_aliases(accounts: list[dict]) -> dict[str, str]:
     }
 
 
-def _resolve_account_from_text(text: str, client: SheetsClient) -> str | None:
+def _resolve_account_from_text(text: str, client: AprilDataSource) -> str | None:
     accounts = _get_accounts(client)
-    aliases = _account_aliases(accounts)
+    aliases = _account_aliases(accounts, _sheet_account_aliases(client))
     normalized = f" {_normalize_lookup(text)} "
     matches = [
         (alias, account)
@@ -337,11 +364,14 @@ def _resolve_account_for_result(result: dict, text: str, client: SheetsClient) -
     return _account_for_payment(str(result.get("payment", "")), client)
 
 
-def _strip_account_from_description(description: str, account: str, client: SheetsClient) -> str:
+def _strip_account_from_description(description: str, account: str, client: AprilDataSource) -> str:
     stripped = description
     aliases = [
         alias
-        for alias, alias_account in _account_aliases(_get_accounts(client)).items()
+        for alias, alias_account in _account_aliases(
+            _get_accounts(client),
+            _sheet_account_aliases(client),
+        ).items()
         if alias_account == account
     ]
     for alias in sorted(aliases, key=len, reverse=True):
@@ -663,6 +693,49 @@ def _is_add_category_command(lower: str) -> bool:
         "เพิ่มหมวด ",
         "เพิ่มหมวดหมู่ ",
     ))
+
+
+def _is_add_account_alias_command(lower: str) -> bool:
+    return lower.startswith((
+        "add alias ",
+        "เพิ่ม alias ",
+        "เพิ่มชื่อบัญชี ",
+    ))
+
+
+def _parse_add_account_alias(text: str) -> tuple[str, str] | None:
+    cleaned = re.sub(
+        r"^(add alias|เพิ่ม alias|เพิ่มชื่อบัญชี)\s+",
+        "",
+        text.strip(),
+        flags=re.IGNORECASE,
+    ).strip()
+    if ":" not in cleaned:
+        return None
+    alias, account = cleaned.split(":", 1)
+    alias = alias.strip()
+    account = account.strip()
+    if not alias or not account:
+        return None
+    return alias, account
+
+
+def _add_account_alias(text: str, client: SheetsClient) -> str:
+    parsed = _parse_add_account_alias(text)
+    if parsed is None:
+        return "ใช้แบบนี้: add alias เงินเก็บ: SCB Dividend"
+
+    alias, account_text = parsed
+    account = _resolve_account_from_text(account_text, client)
+    if account is None:
+        return f"เพิ่ม alias ไม่สำเร็จ — ไม่พบบัญชี {account_text}"
+    try:
+        client.add_account_alias(alias, account)
+    except AttributeError:
+        return "เพิ่ม alias ไม่สำเร็จ — SheetsClient ไม่มี add_account_alias"
+    except Exception as e:
+        return f"เพิ่ม alias ไม่สำเร็จ — {e}"
+    return f"เพิ่ม alias แล้ว: {alias} -> {account}"
 
 
 def _parse_add_category(text: str) -> tuple[str, list[str]] | None:
