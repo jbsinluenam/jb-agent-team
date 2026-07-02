@@ -209,6 +209,7 @@ def _account_aliases(accounts: list[dict]) -> dict[str, str]:
         "pvd": "PVD",
         "car loan": "Car Loan",
         "loan": "Car Loan",
+        "ผ่อนรถ": "Car Loan",
         "binance": "Binance",
         "binance th": "Binance TH",
     }
@@ -226,6 +227,7 @@ def _account_aliases(accounts: list[dict]) -> dict[str, str]:
         "paotang": "Paotung",
         "paotung": "Paotung",
         "เป๋าตัง": "Paotung",
+        "เป๋าตังค์": "Paotung",
         "เป่าตัง": "Paotung",
     }.items():
         aliases[raw_alias] = payment
