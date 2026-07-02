@@ -3,10 +3,33 @@ from unittest.mock import MagicMock
 from agents.april import handle
 
 
+DEFAULT_ACCOUNTS = [
+    {"Account": "SCB Savings", "Type": "savings", "Balance": "50000", "Group": "Daily"},
+    {"Account": "SCB Dividend", "Type": "savings", "Balance": "22268", "Group": "Passive"},
+    {"Account": "KKP FCD", "Type": "savings", "Balance": "3412.45", "Group": "Passive"},
+    {"Account": "Dime USD", "Type": "savings", "Balance": "7238.62", "Group": "Passive"},
+    {"Account": "Dime Save", "Type": "savings", "Balance": "98", "Group": "Passive"},
+    {"Account": "YouTrip", "Type": "savings", "Balance": "11438", "Group": "Passive"},
+    {"Account": "US Stocks", "Type": "savings", "Balance": "46112.61", "Group": "Investment"},
+    {"Account": "Thai Stocks (Globlex)", "Type": "savings", "Balance": "168765", "Group": "Investment"},
+    {"Account": "Thai Stocks (Krungsri)", "Type": "savings", "Balance": "292544", "Group": "Investment"},
+    {"Account": "Gold", "Type": "savings", "Balance": "1375", "Group": "Investment"},
+    {"Account": "PVD", "Type": "savings", "Balance": "290000", "Group": "Future"},
+    {"Account": "Paotung", "Type": "savings", "Balance": "109", "Group": "Daily"},
+    {"Account": "KTC ROP", "Type": "credit", "Balance": "397", "Group": "Daily"},
+    {"Account": "TTB Absolute", "Type": "credit", "Balance": "1839", "Group": "Daily"},
+    {"Account": "CardX Installments", "Type": "credit", "Balance": "88726", "Group": "Debt"},
+    {"Account": "Car Loan", "Type": "credit", "Balance": "530564", "Group": "Debt"},
+    {"Account": "Cash", "Type": "savings", "Balance": "0", "Group": "Daily"},
+    {"Account": "Binance", "Type": "savings", "Balance": "0", "Group": "Investment"},
+    {"Account": "Binance TH", "Type": "savings", "Balance": "0", "Group": "Investment"},
+]
+
+
 def make_client(transactions=None, accounts=None, budgets=None, spent=None, new_balance=None):
     client = MagicMock()
     client.get_transactions.return_value = transactions or []
-    client.get_accounts.return_value = accounts or []
+    client.get_accounts.return_value = accounts if accounts is not None else DEFAULT_ACCOUNTS
     client.get_budgets.return_value = budgets or []
     client.get_spent_by_category.return_value = spent or {}
     client.get_expense_categories.return_value = {}
@@ -154,6 +177,50 @@ def test_expense_with_cardx_uses_installments_account():
     client.update_account_balance.assert_called_once_with("CardX Installments", 65.0)
 
 
+def test_expense_can_use_full_account_name():
+    client = make_client(new_balance=88.0)
+    result = handle("กาแฟ 10 Dime Save", client)
+    assert "Dime Save" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["description"] == "กาแฟ"
+    assert kwargs["payment"] == "Dime Save"
+    client.update_account_balance.assert_called_once_with("Dime Save", -10.0)
+
+
+def test_expense_can_use_investment_account_alias():
+    client = make_client(new_balance=168755.0)
+    result = handle("coffee 10 globlex", client)
+    assert "Thai Stocks (Globlex)" in result
+    client.update_account_balance.assert_called_once_with("Thai Stocks (Globlex)", -10.0)
+
+
+def test_expense_supports_all_account_aliases():
+    cases = [
+        ("scb dividend", "SCB Dividend", -10.0),
+        ("kkp", "KKP FCD", -10.0),
+        ("dime usd", "Dime USD", -10.0),
+        ("dime save", "Dime Save", -10.0),
+        ("youtrip", "YouTrip", -10.0),
+        ("us stocks", "US Stocks", -10.0),
+        ("globlex", "Thai Stocks (Globlex)", -10.0),
+        ("krungsri", "Thai Stocks (Krungsri)", -10.0),
+        ("gold", "Gold", -10.0),
+        ("pvd", "PVD", -10.0),
+        ("paotung", "Paotung", -10.0),
+        ("ktc", "KTC ROP", 10.0),
+        ("ttb", "TTB Absolute", 10.0),
+        ("cardx", "CardX Installments", 10.0),
+        ("loan", "Car Loan", 10.0),
+        ("cash", "Cash", -10.0),
+        ("binance", "Binance", -10.0),
+        ("binance th", "Binance TH", -10.0),
+    ]
+    for alias, account, delta in cases:
+        client = make_client(new_balance=100.0)
+        handle(f"coffee 10 {alias}", client)
+        client.update_account_balance.assert_called_once_with(account, delta)
+
+
 def test_expense_deducts_scb_by_default():
     client = make_client(new_balance=49935.0)
     handle("กาแฟ 65", client)
@@ -168,6 +235,25 @@ def test_income_records_to_sheets():
     kwargs = client.append_transaction.call_args[1]
     assert kwargs["tx_type"] == "income"
     assert kwargs["amount"] == 50000.0
+
+
+def test_income_can_use_full_account_name():
+    client = make_client(new_balance=598.0)
+    result = handle("รับเงิน 500 Dime Save", client)
+    assert "Dime Save" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["description"] == "รับเงิน"
+    assert kwargs["payment"] == "Dime Save"
+    client.update_account_balance.assert_called_once_with("Dime Save", 500.0)
+
+
+def test_income_to_credit_account_reduces_outstanding():
+    client = make_client(new_balance=88226.0)
+    result = handle("ได้เงินคืน 500 cardx", client)
+    assert "CardX Installments" in result
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["payment"] == "CardX Installments"
+    client.update_account_balance.assert_called_once_with("CardX Installments", -500.0)
 
 
 def test_undo_last_expense_deletes_row_and_reverses_balance():
@@ -223,6 +309,19 @@ def test_undo_last_income_reverses_scb_balance():
     }
     handle("delete last", client)
     client.update_account_balance.assert_called_once_with("SCB Savings", -50000.0)
+
+
+def test_undo_last_income_to_named_account_reverses_that_account():
+    client = make_client(new_balance=98.0)
+    client.get_last_transaction.return_value = {
+        "Type": "income",
+        "Category": "Income",
+        "Description": "รับเงิน",
+        "Amount": 500,
+        "Payment": "Dime Save",
+    }
+    handle("delete last", client)
+    client.update_account_balance.assert_called_once_with("Dime Save", -500.0)
 
 
 def test_undo_does_not_delete_when_balance_update_fails():
@@ -302,6 +401,45 @@ def test_delete_recent_credit_expense_reverses_outstanding():
     handle("ลบ 1", client)
     client.update_account_balance.assert_called_once_with("KTC ROP", -65.0)
     client.delete_transaction_row.assert_called_once_with(4)
+
+
+def test_transfer_between_savings_accounts():
+    client = make_client()
+    client.update_account_balance.side_effect = [49000.0, 1098.0]
+    result = handle("transfer 1000 from SCB Savings to Dime Save", client)
+    assert "โอนแล้ว" in result
+    assert "SCB Savings" in result
+    assert "Dime Save" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", -1000.0)
+    assert client.update_account_balance.call_args_list[1].args == ("Dime Save", 1000.0)
+    kwargs = client.append_transaction.call_args[1]
+    assert kwargs["tx_type"] == "transfer"
+    assert kwargs["payment"] == "SCB Savings -> Dime Save"
+
+
+def test_transfer_to_credit_account_reduces_outstanding():
+    client = make_client()
+    client.update_account_balance.side_effect = [49000.0, 88626.0]
+    handle("โอน 100 จาก SCB Savings ไป cardx", client)
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", -100.0)
+    assert client.update_account_balance.call_args_list[1].args == ("CardX Installments", -100.0)
+
+
+def test_undo_transfer_reverses_both_accounts():
+    client = make_client()
+    client.get_last_transaction.return_value = {
+        "Type": "transfer",
+        "Category": "Transfer",
+        "Description": "SCB Savings to Dime Save",
+        "Amount": 1000,
+        "Payment": "SCB Savings -> Dime Save",
+    }
+    client.update_account_balance.side_effect = [50000.0, 98.0]
+    result = handle("undo", client)
+    assert "ย้อนโอน" in result
+    assert client.update_account_balance.call_args_list[0].args == ("SCB Savings", 1000.0)
+    assert client.update_account_balance.call_args_list[1].args == ("Dime Save", -1000.0)
+    client.delete_last_transaction.assert_called_once()
 
 
 def test_delete_recent_rejects_out_of_range_number():

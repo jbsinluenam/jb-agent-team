@@ -77,6 +77,14 @@ def test_route_april_delete_number_thai():
     assert route("ลบ 1") == "april"
 
 
+def test_route_april_transfer_english():
+    assert route("transfer 1000 from SCB Savings to Dime Save") == "april"
+
+
+def test_route_april_transfer_thai():
+    assert route("โอน 100 จาก SCB Savings ไป cardx") == "april"
+
+
 def test_route_arizona_stressed():
     assert route("เครียดมากวันนี้") == "arizona"
 
